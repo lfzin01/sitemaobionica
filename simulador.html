@@ -125,8 +125,10 @@ body::before {
   font-size: 0.8rem; font-weight: 700; text-transform: uppercase;
   transition: 0.3s; margin-bottom: 1rem; z-index: 2; border: 1px solid var(--border);
 }
+.state-banner .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; animation: pulse 1.5s infinite; }
 .state-banner.is-open { color: var(--green); border-color: rgba(22,163,74,0.3); background: var(--green-soft); }
 .state-banner.is-closed { color: var(--accent); border-color: rgba(255,138,0,0.3); background: var(--accent-soft); }
+.state-banner.is-mid { color: var(--inst); border-color: rgba(11,105,163,0.3); background: var(--inst-soft); }
 .stage {
   position: relative; flex: 1; display: flex; align-items: center; justify-content: center;
   z-index: 2; padding: 2rem 0;
@@ -141,7 +143,13 @@ body::before {
 .fal {
   transform-box: view-box;
   transform-origin: var(--ox, 0) var(--oy, 0);
-  transition: transform 0.6s cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition: transform 0.55s cubic-bezier(0.34, 1.56, 0.64, 1);
+  will-change: transform;
+}
+/* modo rápido: usado enquanto o usuário arrasta o slider */
+.hand-svg.fast .fal {
+  transition-duration: 0.16s !important;
+  transition-delay: 0ms !important;
 }
 .bone { fill: url(#boneGrad); stroke: var(--hand-edge); stroke-width: 1; }
 .bone-shine { fill: rgba(255,255,255,0.15); }
@@ -187,7 +195,7 @@ body::before {
 .pwm-value { font-family: var(--font-mono); font-size: 2.2rem; font-weight: 800; color: var(--accent); line-height: 1; }
 .pwm-hint { font-family: var(--font-mono); font-size: 0.7rem; color: var(--text-3); }
 input[type="range"] {
-  -webkit-appearance: none; width: 100%; height: 8px; border-radius: 4px;
+  -webkit-appearance: none; appearance: none; width: 100%; height: 8px; border-radius: 4px;
   background: linear-gradient(90deg, var(--green), var(--inst), var(--accent));
   outline: none; cursor: pointer;
 }
@@ -197,6 +205,10 @@ input[type="range"]::-webkit-slider-thumb {
   transition: transform 0.2s;
 }
 input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.1); }
+input[type="range"]::-moz-range-thumb {
+  width: 18px; height: 18px; border-radius: 50%;
+  background: #fff; border: 3px solid var(--accent); box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+}
 .pwm-ticks { display: flex; justify-content: space-between; font-size: 0.6rem; color: var(--text-3); font-family: var(--font-mono); margin-top: 0.4rem; }
 .btn-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; margin-top: 0.6rem; }
 .btn {
@@ -481,23 +493,24 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.1); }
 </div>
 
 <script>
-(function() {
+(function () {
   'use strict';
 
-  const $ = id => document.getElementById(id);
+  const $ = (id) => document.getElementById(id);
   const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
+  const smoothstep = (t) => t * t * (3 - 2 * t);
 
   /* ============================================================
      1. TEMA
      ============================================================ */
   const rootEl = document.documentElement;
-  const savedTheme = localStorage.getItem('sim_theme_v5');
+  const savedTheme = localStorage.getItem('sim_theme_v6');
   if (savedTheme) rootEl.setAttribute('data-theme', savedTheme);
 
-  $('themeBtn')?.addEventListener('click', () => {
+  $('themeBtn').addEventListener('click', () => {
     const next = rootEl.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
     rootEl.setAttribute('data-theme', next);
-    localStorage.setItem('sim_theme_v5', next);
+    localStorage.setItem('sim_theme_v6', next);
     log('info', `Tema alterado para ${next}`);
   });
 
@@ -505,189 +518,178 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.1); }
      2. CONSOLE LOG
      ============================================================ */
   const consoleBody = $('consoleBody');
+  const MAX_LOGS = 60;
+
   function log(level, msg) {
     const time = new Date().toLocaleTimeString('pt-BR');
     const line = document.createElement('div');
     line.className = `log-line ${level}`;
     const labels = { info: 'INFO', ok: 'OK', err: 'ERRO', ws: 'WS' };
-    line.innerHTML = `<span class="ts">[${time}]</span><span class="lvl">${labels[level]||'INFO'}</span><span class="msg">${msg}</span>`;
+    line.innerHTML =
+      `<span class="ts">[${time}]</span>` +
+      `<span class="lvl">${labels[level] || 'INFO'}</span>` +
+      `<span class="msg"></span>`;
+    line.querySelector('.msg').textContent = msg;   // seguro contra HTML injetado
     consoleBody.appendChild(line);
     consoleBody.scrollTop = consoleBody.scrollHeight;
-    if (consoleBody.children.length > 50) consoleBody.removeChild(consoleBody.firstChild);
+    while (consoleBody.children.length > MAX_LOGS) {
+      consoleBody.removeChild(consoleBody.firstChild);
+    }
   }
 
   /* ============================================================
-     3. ESTADO DA MÃO E ARTICULAÇÕES
+     3. REFERÊNCIAS DE DOM
      ============================================================ */
   const ANG = { proximal: 22, middle: 88, distal: 62, thumbZ: 48, thumbPhal: 40 };
+
   const fingers = {
-    thumb:  { base: $('fingerThumb'),   phal2: $('thumbPhal2') },
-    index:  { base: $('fingerIndex'),   phal2: $('indexPhal2'),  phal3: $('indexPhal3') },
-    middle: { base: $('fingerMiddle'),  phal2: $('middlePhal2'), phal3: $('middlePhal3') },
-    ring:   { base: $('fingerRing'),    phal2: $('ringPhal2'),   phal3: $('ringPhal3') },
-    pinky:  { base: $('fingerPinky'),   phal2: $('pinkyPhal2'),  phal3: $('pinkyPhal3') }
+    thumb:  { base: $('fingerThumb'),  phal2: $('thumbPhal2') },
+    index:  { base: $('fingerIndex'),  phal2: $('indexPhal2'),  phal3: $('indexPhal3') },
+    middle: { base: $('fingerMiddle'), phal2: $('middlePhal2'), phal3: $('middlePhal3') },
+    ring:   { base: $('fingerRing'),   phal2: $('ringPhal2'),   phal3: $('ringPhal3') },
+    pinky:  { base: $('fingerPinky'),  phal2: $('pinkyPhal2'),  phal3: $('pinkyPhal3') }
   };
+  const FINGER_ORDER = ['index', 'middle', 'ring', 'pinky'];
 
-  const handSvg = $('handSvg');
+  const handSvg     = $('handSvg');
   const stateBanner = $('stateBanner');
-  const stateText = $('stateText');
-  const pwmSlider = $('pwmSlider');
-  const pwmNum = $('pwmNum');
-  const dutyPct = $('dutyPct');
-  const telAngle = $('telAngle');
-  const telGrip = $('telGrip');
-  const telTemp = $('telTemp');
-  const telCycles = $('telCycles');
+  const stateText   = $('stateText');
+  const pwmSlider   = $('pwmSlider');
+  const pwmNum      = $('pwmNum');
+  const dutyPct     = $('dutyPct');
+  const telAngle    = $('telAngle');
+  const telGrip     = $('telGrip');
+  const telTemp     = $('telTemp');
+  const telCycles   = $('telCycles');
 
-  let state = { angle: 0, cycles: 0, temp: 24 };
+  // Stagger em cascata — cada falange entra um pouquinho depois.
+  FINGER_ORDER.forEach((name, i) => {
+    const f = fingers[name];
+    f.base.style.transitionDelay  = `${i * 25}ms`;
+    f.phal2.style.transitionDelay = `${i * 25 + 60}ms`;
+    if (f.phal3) f.phal3.style.transitionDelay = `${i * 25 + 120}ms`;
+  });
+  fingers.thumb.base.style.transitionDelay  = '0ms';
+  fingers.thumb.phal2.style.transitionDelay = '70ms';
+
+  /* ============================================================
+     4. ESTADO — FONTE ÚNICA DE VERDADE
+     ------------------------------------------------------------
+     targetAngle é o ÚNICO lugar onde o ângulo vive.
+     Nada de rAF reescrevendo state.angle pela metade:
+     quem anima é o CSS, quem manda é o targetAngle.
+     ============================================================ */
+  let targetAngle = 0;
+  let cycles = 0;
+  let temp = 24;
   let isDemo = false;
   let demoTimer = null;
 
   function applyAngle(angle) {
-    const t = clamp(angle / 180, 0, 1);
-    const e = t * t * (3 - 2 * t);
+    const a = clamp(Math.round(angle), 0, 180);
+    const e = smoothstep(a / 180);
 
-    ['index', 'middle', 'ring', 'pinky'].forEach((name, i) => {
+    FINGER_ORDER.forEach((name, i) => {
       const f = fingers[name];
-      const stagger = clamp((e - i * 0.04) / (1 - i * 0.04), 0, 1);
-      const smooth = stagger * stagger * (3 - 2 * stagger);
-      f.base.style.transform = `rotate(${smooth * ANG.proximal}deg)`;
-      f.phal2.style.transform = `rotate(${smooth * ANG.middle}deg)`;
-      if (f.phal3) f.phal3.style.transform = `rotate(${smooth * ANG.distal}deg)`;
+      const staggered = clamp((e - i * 0.04) / (1 - i * 0.04), 0, 1);
+      const s = smoothstep(staggered);
+      f.base.style.transform  = `rotate(${s * ANG.proximal}deg)`;
+      f.phal2.style.transform = `rotate(${s * ANG.middle}deg)`;
+      if (f.phal3) f.phal3.style.transform = `rotate(${s * ANG.distal}deg)`;
     });
 
-    const thumbSmooth = e * e * (3 - 2 * e);
-    fingers.thumb.base.style.transform = `rotate(${-20 + thumbSmooth * ANG.thumbZ}deg)`;
-    fingers.thumb.phal2.style.transform = `rotate(${thumbSmooth * ANG.thumbPhal}deg)`;
+    const th = smoothstep(e);
+    fingers.thumb.base.style.transform  = `rotate(${-20 + th * ANG.thumbZ}deg)`;
+    fingers.thumb.phal2.style.transform = `rotate(${th * ANG.thumbPhal}deg)`;
 
-    if (angle > 150) handSvg.classList.add('tight');
-    else handSvg.classList.remove('tight');
+    handSvg.classList.toggle('tight', a > 150);
 
-    pwmNum.textContent = angle;
-    dutyPct.textContent = Math.round((angle / 180) * 100) + '%';
-    pwmSlider.value = angle;
-    telAngle.textContent = angle + '°';
-    telGrip.textContent = Math.round((angle / 180) * 100) + '%';
+    pwmNum.textContent  = a;
+    dutyPct.textContent = Math.round((a / 180) * 100) + '%';
+    pwmSlider.value     = a;
+    telAngle.textContent = a + '°';
+    telGrip.textContent  = Math.round((a / 180) * 100) + '%';
 
-    stateBanner.className = 'state-banner ' + (angle < 20 ? 'is-open' : angle > 160 ? 'is-closed' : '');
-    stateText.textContent = angle < 20 ? 'ESTADO · MÃO ABERTA' : angle > 160 ? 'ESTADO · MÃO FECHADA' : `ESTADO · TRANSIÇÃO (${angle}°)`;
-
-    state.angle = angle;
+    const mode = a < 20 ? 'is-open' : a > 160 ? 'is-closed' : 'is-mid';
+    stateBanner.className = 'state-banner ' + mode;
+    stateText.textContent =
+      a < 20 ? 'ESTADO · MÃO ABERTA' :
+      a > 160 ? 'ESTADO · MÃO FECHADA' :
+      `ESTADO · TRANSIÇÃO (${a}°)`;
   }
 
-  let animRaf = null;
-  function animateTo(target, source) {
-    cancelAnimationFrame(animRaf);
-    const start = state.angle;
-    if (start === target) return;
-    const duration = 500;
-    const t0 = performance.now();
+  /**
+   * Define o ângulo alvo. É a ÚNICA porta de entrada de movimento.
+   */
+  function setAngle(angle, source, countCycle) {
+    const a = clamp(Math.round(angle), 0, 180);
 
-    function step(now) {
-      const progress = clamp((now - t0) / duration, 0, 1);
-      const eased = 1 - Math.pow(1 - progress, 3);
-      const currentAngle = Math.round(start + (target - start) * eased);
-      applyAngle(currentAngle);
-
-      if (progress < 1) {
-        animRaf = requestAnimationFrame(step);
-      } else {
-        state.cycles++;
-        telCycles.textContent = state.cycles;
-      }
+    if (countCycle && a !== targetAngle) {
+      cycles++;
+      telCycles.textContent = cycles;
     }
-    animRaf = requestAnimationFrame(step);
-    log('info', `Comando ${source} → ${target}°`);
+
+    targetAngle = a;
+    applyAngle(a);
+
+    if (source) log('info', `${source} → ${a}°`);
+    return a;
   }
 
   /* ============================================================
-     🔧 FIX — CONSTANTES DE THROTTLE E DEBOUNCE
+     5. WEBSOCKET — envia com throttle + "trailing edge"
+     ------------------------------------------------------------
+     O throttle antigo descartava o último valor do slider, e a
+     deduplicação engolia comandos repetidos (por isso era preciso
+     clicar duas vezes). Ambos foram removidos/corrigidos.
      ============================================================ */
-  const SEND_INTERVAL   = 80;   // ms — intervalo mínimo entre comandos do slider
-  const STATE_INTERVAL  = 50;   // ms — intervalo mínimo entre STATEs recebidos
-  const CLICK_DEBOUNCE  = 300;  // ms — debounce dos botões Abrir/Fechar
-  const VOICE_DEBOUNCE  = 500;  // ms — debounce do reconhecimento de voz
-  const ANGLE_TOLERANCE = 2;    // graus — só aplica STATE se diferença > isso
+  const SEND_INTERVAL = 60;   // ms entre comandos enviados
+  const ECHO_GRACE    = 900;  // ms em que ecos do ESP32 são ignorados
+  const ANGLE_TOL     = 3;    // ° de tolerância para aceitar STATE externo
 
-  let lastSendTime     = 0;
-  let lastStateUpdate  = 0;
-  let lastOpenClick    = 0;
-  let lastCloseClick   = 0;
-  let lastVoiceCmd     = 0;
-  let lastSentCommand  = null;  // 🔧 deduplicação de comandos
-
-  /* ============================================================
-     4. CONTROLE DE BOTÕES (com debounce)
-     ============================================================ */
-  $('btnOpen').addEventListener('click', () => {
-    const now = Date.now();
-    if (now - lastOpenClick < CLICK_DEBOUNCE) return;
-    lastOpenClick = now;
-    if (isDemo) stopDemo();
-    animateTo(0, 'ABRIR');
-    sendToHand('OPEN');
-  });
-
-  $('btnClose').addEventListener('click', () => {
-    const now = Date.now();
-    if (now - lastCloseClick < CLICK_DEBOUNCE) return;
-    lastCloseClick = now;
-    if (isDemo) stopDemo();
-    animateTo(180, 'FECHAR');
-    sendToHand('CLOSE');
-  });
-
-  // 🔧 FIX: slider com throttle (envia no máximo 1 comando a cada 80ms)
-  pwmSlider.addEventListener('input', (e) => {
-    if (isDemo) stopDemo();
-    const val = parseInt(e.target.value, 10);
-    applyAngle(val);
-    const now = Date.now();
-    if (now - lastSendTime >= SEND_INTERVAL) {
-      sendToHand(`ANGLE:${val}`);
-      lastSendTime = now;
-    }
-  });
-
-  $('btnDemo').addEventListener('click', () => {
-    if (isDemo) {
-      stopDemo();
-    } else {
-      isDemo = true;
-      $('btnDemo').textContent = '⏸ Parar Demo';
-      $('btnDemo').style.background = 'var(--danger)';
-      $('btnDemo').style.color = '#fff';
-      log('ok', 'Modo Demonstração Iniciado');
-
-      let open = false;
-      demoTimer = setInterval(() => {
-        if (open) {
-          animateTo(0, 'DEMO ABRIR');
-          sendToHand('OPEN');
-        } else {
-          animateTo(180, 'DEMO FECHAR');
-          sendToHand('CLOSE');
-        }
-        open = !open;
-      }, 2000);
-    }
-  });
-
-  function stopDemo() {
-    isDemo = false;
-    clearInterval(demoTimer);
-    $('btnDemo').textContent = '▶ Demo Auto';
-    $('btnDemo').style.background = '';
-    $('btnDemo').style.color = '';
-    log('info', 'Modo Demonstração Finalizado');
-  }
-
-  /* ============================================================
-     5. WEBSOCKET
-     ============================================================ */
   let ws = null;
   let wsConnected = false;
-  let suppressEcho = false;
+  let lastSendTime = 0;
+  let lastCmdTime = 0;
+  let pendingCmd = null;
+  let sendTimer = null;
+
+  function sendNow(cmd) {
+    if (!wsConnected || !ws || ws.readyState !== WebSocket.OPEN) return;
+    lastSendTime = Date.now();
+    lastCmdTime = lastSendTime;
+    try {
+      ws.send(cmd);
+      log('ws', `→ TX: ${cmd}`);
+    } catch (err) {
+      log('err', 'Falha ao enviar comando.');
+    }
+  }
+
+  function queueSend(cmd) {
+    if (!wsConnected || !ws || ws.readyState !== WebSocket.OPEN) return;
+    const now = Date.now();
+    const elapsed = now - lastSendTime;
+
+    if (elapsed >= SEND_INTERVAL) {
+      if (sendTimer) { clearTimeout(sendTimer); sendTimer = null; pendingCmd = null; }
+      sendNow(cmd);
+      return;
+    }
+
+    // guarda sempre o comando MAIS RECENTE e envia ao fim do intervalo
+    pendingCmd = cmd;
+    if (!sendTimer) {
+      sendTimer = setTimeout(() => {
+        sendTimer = null;
+        if (pendingCmd !== null) {
+          const c = pendingCmd;
+          pendingCmd = null;
+          sendNow(c);
+        }
+      }, SEND_INTERVAL - elapsed);
+    }
+  }
 
   function updateWsUI(state_, msg) {
     const btn = $('btnConnect');
@@ -710,48 +712,46 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.1); }
   }
 
   $('btnConnect').addEventListener('click', () => {
-    if (wsConnected) {
-      ws.close();
-      return;
-    }
+    if (wsConnected) { ws.close(); return; }
+
     const ip = $('wsIP').value.trim();
-    if (!ip) {
-      alert('Digite o IP do ESP32');
-      return;
-    }
+    if (!ip) { alert('Digite o IP do ESP32'); return; }
+
     log('ws', `Tentando conectar a ws://${ip}:81...`);
     updateWsUI('connecting', 'Conectando...');
 
     try {
       ws = new WebSocket(`ws://${ip}:81`);
     } catch (e) {
-      log('err', 'IP inválido');
+      log('err', 'IP inválido.');
       updateWsUI('disconnected', 'Erro');
       return;
     }
 
     ws.onopen = () => {
       wsConnected = true;
-      lastSentCommand = null; // 🔧 FIX: permite reenviar o mesmo comando após reconectar
+      pendingCmd = null;
+      if (sendTimer) { clearTimeout(sendTimer); sendTimer = null; }
       updateWsUI('connected');
       log('ok', 'Conectado à mão física!');
-      setTimeout(() => sendToHand(`ANGLE:${state.angle}`), 300);
+      // sincroniza o hardware com o que está na tela
+      setTimeout(() => queueSend(`ANGLE:${targetAngle}`), 250);
     };
 
-    // 🔧 FIX: rate-limit + tolerância de 2° para STATE
     ws.onmessage = (event) => {
-      const msg = event.data;
-      if (msg.startsWith('STATE:')) {
-        const now = Date.now();
-        if (now - lastStateUpdate < STATE_INTERVAL) return;
-        lastStateUpdate = now;
-        const ang = parseInt(msg.split(':')[1], 10);
-        if (!isNaN(ang) && Math.abs(ang - state.angle) > ANGLE_TOLERANCE) {
-          suppressEcho = true;
-          applyAngle(ang);
-          suppressEcho = false;
-          log('ws', `← ESP32 reportou: ${ang}°`);
-        }
+      const raw = String(event.data == null ? '' : event.data).trim();
+      if (!raw) return;
+
+      if (raw.startsWith('STATE:')) {
+        const ang = parseInt(raw.slice(6), 10);
+        if (Number.isNaN(ang)) return;
+
+        // ⛔ Ignora ecos do comando que acabamos de enviar
+        if (Date.now() - lastCmdTime < ECHO_GRACE) return;
+        // ⛔ Ignora diferenças irrelevantes
+        if (Math.abs(ang - targetAngle) <= ANGLE_TOL) return;
+
+        setAngle(ang, `← ESP32 reportou ${ang}°`);
       }
     };
 
@@ -762,33 +762,105 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.1); }
 
     ws.onclose = () => {
       wsConnected = false;
-      lastSentCommand = null;
+      pendingCmd = null;
+      if (sendTimer) { clearTimeout(sendTimer); sendTimer = null; }
       updateWsUI('disconnected');
       log('ws', 'Conexão encerrada.');
     };
   });
 
-  // 🔧 FIX: função com deduplicação
-  function sendToHand(cmd) {
-    if (!wsConnected || !ws || ws.readyState !== WebSocket.OPEN) return;
-    if (suppressEcho) return;
-    if (cmd === lastSentCommand) return;  // dedup
-    lastSentCommand = cmd;
-    ws.send(cmd);
-    log('ws', `→ TX: ${cmd}`);
+  /* ============================================================
+     6. CONTROLES MANUAIS
+     ============================================================ */
+  let fastTimer = null;
+  function markFast() {
+    handSvg.classList.add('fast');
+    clearTimeout(fastTimer);
+    fastTimer = setTimeout(() => handSvg.classList.remove('fast'), 220);
+  }
+
+  $('btnOpen').addEventListener('click', () => {
+    if (isDemo) stopDemo();
+    handSvg.classList.remove('fast');
+    setAngle(0, 'ABRIR', true);
+    queueSend('OPEN');
+  });
+
+  $('btnClose').addEventListener('click', () => {
+    if (isDemo) stopDemo();
+    handSvg.classList.remove('fast');
+    setAngle(180, 'FECHAR', true);
+    queueSend('CLOSE');
+  });
+
+  pwmSlider.addEventListener('input', (e) => {
+    if (isDemo) stopDemo();
+    markFast();
+    const val = parseInt(e.target.value, 10) || 0;
+    setAngle(val);
+    queueSend(`ANGLE:${val}`);
+  });
+
+  // garante que o valor final sempre chega no hardware
+  pwmSlider.addEventListener('change', () => {
+    queueSend(`ANGLE:${targetAngle}`);
+  });
+
+  /* ============================================================
+     7. MODO DEMONSTRAÇÃO
+     ============================================================ */
+  const btnDemo = $('btnDemo');
+
+  btnDemo.addEventListener('click', () => {
+    if (isDemo) { stopDemo(); return; }
+
+    isDemo = true;
+    handSvg.classList.remove('fast');
+    btnDemo.textContent = '⏸ Parar Demo';
+    btnDemo.style.background = 'var(--danger)';
+    btnDemo.style.color = '#fff';
+    log('ok', 'Modo Demonstração Iniciado');
+
+    let open = false;
+    demoTimer = setInterval(() => {
+      open = !open;
+      setAngle(open ? 0 : 180, open ? 'DEMO ABRIR' : 'DEMO FECHAR', true);
+      queueSend(open ? 'OPEN' : 'CLOSE');
+    }, 2200);
+  });
+
+  function stopDemo() {
+    isDemo = false;
+    clearInterval(demoTimer);
+    demoTimer = null;
+    btnDemo.textContent = '▶ Demo Auto';
+    btnDemo.style.background = '';
+    btnDemo.style.color = '';
+    log('info', 'Modo Demonstração Finalizado');
   }
 
   /* ============================================================
-     6. RECONHECIMENTO DE VOZ (com debounce)
+     8. RECONHECIMENTO DE VOZ
      ============================================================ */
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   const micBtn = $('micBtn');
   const micTitle = $('micTitle');
   const micSub = $('micSub');
+  const VOICE_DEBOUNCE = 600;
+  let lastVoiceCmd = 0;
+
+  function resetMicUI() {
+    micBtn.style.background = 'var(--inst)';
+    micTitle.textContent = 'Clique para falar';
+    micSub.textContent = 'Diga "Abrir" ou "Fechar"';
+  }
 
   if (SpeechRecognition && micBtn) {
     const recognition = new SpeechRecognition();
     recognition.lang = 'pt-BR';
+    recognition.continuous = false;
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
 
     micBtn.addEventListener('click', () => {
       try {
@@ -801,81 +873,98 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.1); }
       }
     });
 
-    // 🔧 FIX: debounce de 500ms na voz
     recognition.onresult = (event) => {
+      resetMicUI();
+
       const now = Date.now();
       if (now - lastVoiceCmd < VOICE_DEBOUNCE) return;
       lastVoiceCmd = now;
 
-      micBtn.style.background = 'var(--inst)';
-      micTitle.textContent = 'Clique para falar';
-      micSub.textContent = 'Diga "Abrir" ou "Fechar"';
-
-      const cmd = event.results[0][0].transcript.toLowerCase().trim();
+      const cmd = String(event.results[0][0].transcript || '').toLowerCase().trim();
       log('info', `Voz detectada: "${cmd}"`);
 
       if (cmd.includes('abrir') || cmd.includes('abra')) {
         if (isDemo) stopDemo();
-        animateTo(0, 'VOZ ABRIR');
-        sendToHand('OPEN');
+        setAngle(0, 'VOZ ABRIR', true);
+        queueSend('OPEN');
       } else if (cmd.includes('fechar') || cmd.includes('feche')) {
         if (isDemo) stopDemo();
-        animateTo(180, 'VOZ FECHAR');
-        sendToHand('CLOSE');
+        setAngle(180, 'VOZ FECHAR', true);
+        queueSend('CLOSE');
       } else {
         log('err', `Comando não reconhecido: ${cmd}`);
       }
     };
 
-    recognition.onend = () => {
-      micBtn.style.background = 'var(--inst)';
-      micTitle.textContent = 'Clique para falar';
-      micSub.textContent = 'Diga "Abrir" ou "Fechar"';
+    recognition.onerror = (ev) => {
+      resetMicUI();
+      if (ev.error !== 'no-speech') log('err', `Voz: ${ev.error}`);
     };
+
+    recognition.onend = resetMicUI;
   } else {
     micBtn.disabled = true;
     micTitle.textContent = 'Voz indisponível';
+    micSub.textContent = 'Use os botões ou o slider';
   }
 
   /* ============================================================
-     7. DIAGNÓSTICO
+     9. DIAGNÓSTICO
      ============================================================ */
   $('btnDiag').addEventListener('click', () => {
     if (isDemo) stopDemo();
+    handSvg.classList.remove('fast');
     log('info', 'Iniciando diagnóstico...');
-    const dedos = ['thumb', 'index', 'middle', 'ring', 'pinky'];
-    const currentAngle = state.angle;
 
-    dedos.forEach((dedo, i) => {
+    const list = ['thumb', 'index', 'middle', 'ring', 'pinky'];
+    let i = 0;
+
+    (function step() {
+      if (i >= list.length) {
+        applyAngle(targetAngle);   // restaura exatamente o alvo atual
+        log('ok', 'Diagnóstico concluído.');
+        return;
+      }
+      const name = list[i++];
+      const f = fingers[name];
+      const previous = f.base.style.transform;
+
+      f.base.style.transform = 'rotate(-18deg) scale(1.06)';
+      log('ok', `Testando dedo: ${name.toUpperCase()}`);
+
       setTimeout(() => {
-        const f = fingers[dedo];
-        f.base.style.transform = 'rotate(-15deg) scale(1.05)';
-        setTimeout(() => {
-          f.base.style.transform = `rotate(${currentAngle/180 * 20}deg)`;
-        }, 300);
-        log('ok', `Testando dedo: ${dedo.toUpperCase()}`);
-      }, i * 400);
-    });
-
-    setTimeout(() => {
-      applyAngle(currentAngle);
-      log('ok', 'Diagnóstico concluído.');
-    }, 2500);
+        f.base.style.transform = previous;
+        setTimeout(step, 160);
+      }, 320);
+    })();
   });
 
   /* ============================================================
-     8. GRÁFICO PWM
+     10. GRÁFICO PWM (janela real de 10s)
      ============================================================ */
   const canvas = $('pwmChart');
   const ctx = canvas.getContext('2d');
-  let history = [0];
+  const HISTORY_LEN = 100;               // 100 amostras × 100ms = 10s
+  const history = new Array(HISTORY_LEN).fill(0);
+  const CHART_H = 60;
+
+  function fitCanvas() {
+    const dpr = window.devicePixelRatio || 1;
+    const cssW = canvas.clientWidth || 600;
+    canvas.width  = Math.round(cssW * dpr);
+    canvas.height = Math.round(CHART_H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawChart();
+  }
 
   function drawChart() {
-    const w = canvas.width;
-    const h = canvas.height;
+    const w = canvas.clientWidth || 600;
+    const h = CHART_H;
+    const styles = getComputedStyle(rootEl);
+
     ctx.clearRect(0, 0, w, h);
 
-    ctx.strokeStyle = getComputedStyle(rootEl).getPropertyValue('--border').trim();
+    ctx.strokeStyle = styles.getPropertyValue('--border').trim() || '#E2E8F0';
     ctx.lineWidth = 0.5;
     for (let i = 1; i < 4; i++) {
       const y = (h / 4) * i;
@@ -885,39 +974,57 @@ input[type="range"]::-webkit-slider-thumb:hover { transform: scale(1.1); }
       ctx.stroke();
     }
 
-    history.push(state.angle);
-    if (history.length > 100) history.shift();
-
+    const step = w / (HISTORY_LEN - 1);
     ctx.beginPath();
-    const step = w / 100;
-    history.forEach((val, i) => {
+    for (let i = 0; i < history.length; i++) {
       const x = i * step;
-      const y = h - (val / 180) * h;
+      const y = h - (history[i] / 180) * (h - 2) - 1;
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
-    });
-
-    ctx.strokeStyle = getComputedStyle(rootEl).getPropertyValue('--accent').trim();
+    }
+    ctx.strokeStyle = styles.getPropertyValue('--accent').trim() || '#FF8A00';
     ctx.lineWidth = 2;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
     ctx.stroke();
-
-    requestAnimationFrame(drawChart);
   }
-  drawChart();
-
-  /* ============================================================
-     9. INICIALIZAÇÃO
-     ============================================================ */
-  applyAngle(0);
-  log('info', 'Simulador v6.1 inicializado.');
-  log('ok', 'Arduino Uno conectado (simulado).');
-  log('ok', 'Servo SG90 calibrado 0°-180°.');
 
   setInterval(() => {
-    const target = 24 + (state.angle / 180) * 5 + Math.random();
-    state.temp = state.temp + (target - state.temp) * 0.3;
-    telTemp.textContent = Math.round(state.temp) + '°C';
+    history.push(targetAngle);
+    if (history.length > HISTORY_LEN) history.shift();
+    drawChart();
+  }, 100);
+
+  window.addEventListener('resize', fitCanvas);
+
+  /* ============================================================
+     11. INICIALIZAÇÃO
+     ============================================================ */
+  setAngle(0);
+  fitCanvas();
+
+  log('info', 'Simulador v6.2 inicializado.');
+  log('ok', 'Arduino Uno conectado (simulado).');
+  log('ok', 'Servo SG90 calibrado 0°–180°.');
+
+  setInterval(() => {
+    const goal = 24 + (targetAngle / 180) * 5 + Math.random();
+    temp += (goal - temp) * 0.3;
+    telTemp.textContent = Math.round(temp) + '°C';
   }, 2000);
+
+  /* ============================================================
+     12. TABS DA DOCUMENTAÇÃO
+     ============================================================ */
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tab = btn.dataset.tab;
+      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      document.querySelectorAll('.tab-panel').forEach((p) => {
+        p.classList.toggle('active', p.dataset.panel === tab);
+      });
+    });
+  });
 
 })();
 </script>
